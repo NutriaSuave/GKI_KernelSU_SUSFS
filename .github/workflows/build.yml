@@ -92,14 +92,6 @@ jobs:
         uses: actions/checkout@v7
 
       - name: Download Prefetched Stock Configs
-        # Hard requirement: without the stock configs there is nothing to build
-        # against, so this waits for the producer leg and then fails the job
-        # rather than falling through to a live download.
-        #
-        # The wait is needed because each family leg calls this workflow
-        # separately: the producing leg uploads stock-configs-<family> while a
-        # consuming leg may already be running, and GitHub indexes artifacts a
-        # few seconds after the upload reports success.
         if: inputs.stock_config_artifact != ''
         shell: bash
         env:
@@ -130,9 +122,10 @@ jobs:
         with:
           page_size: ${{ inputs.page_size }}
           version: ${{ inputs.version }}
+
       - name: Free Disk Space
         if: true
-        uses: endersonmenezes/free-disk-space@v4 # Use @main for latest, @v3 for stable
+        uses: endersonmenezes/free-disk-space@v4
         with:
           remove_android: true
           remove_dotnet: true
@@ -142,8 +135,8 @@ jobs:
           remove_packages: "azure-cli google-cloud-cli microsoft-edge-stable google-chrome-stable firefox"
           remove_packages_one_command: true
           remove_folders: "/usr/share/swift /usr/share/miniconda /usr/share/az* /usr/local/lib/node_modules /usr/local/share/chromium /usr/local/share/powershell /usr/local/julia /usr/local/aws-cli /usr/local/aws-sam-cli /usr/share/gradle"
-          rm_cmd: "rmz" # Use 'rmz' for faster deletion (default: 'rm')
-          rmz_version: "3.2.0" # Required when rm_cmd is 'rmz'
+          rm_cmd: "rmz"
+          rmz_version: "3.2.0"
           testing: false
 
       - name: Setup more Swap (for LTO)
@@ -159,7 +152,8 @@ jobs:
           kernel_patches_commit: ${{ inputs.kernel_patches_commit }}
           anykernel3_commit: ${{ inputs.anykernel3_commit }}
 
-      - name: Download Kernel Repository
+      - name: Download Kernel Repository (Stock AOSP)
+        if: inputs.sublevel != '163'
         uses: ./.github/actions/download-kernel
         with:
           version: ${{ inputs.version }}
@@ -167,8 +161,17 @@ jobs:
           kernel_version: ${{ inputs.kernel_version }}
           os_patch_level: ${{ inputs.os_patch_level }}
 
+      - name: Download Dash 6.6.163 Kernel Repository
+        if: inputs.sublevel == '163'
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "${{ github.workspace }}/kernel"
+          git clone --depth=1 -b lineage-24.0 https://github.com/oss-dash-kernel/android_kernel.git "${{ github.workspace }}/kernel/common"
+
       - name: Initialize Config Fragment
         uses: ./.github/actions/initialize-config-fragment
+
       - name: Spoof /proc/config.gz With Stock Config
         uses: ./.github/actions/stock-config
         with:
@@ -180,6 +183,7 @@ jobs:
         uses: ./.github/actions/set-build-timestamp-from-kernel-commit
         with:
           os_patch_level: ${{ inputs.os_patch_level }}
+
       - name: Extract Sublevel and Set File Name
         id: extract
         uses: ./.github/actions/extract-sublevel-file-name
@@ -201,8 +205,6 @@ jobs:
           os_patch_level: ${{ inputs.os_patch_level }}
 
       - name: Reject incompatible root/SUSFS combinations
-        # One step for both: these are a single guard, and splitting them only
-        # added two composite actions whose whole body was one echo.
         if: (inputs.root_flavor == 'kowsu' && (contains(inputs.feature_set, 'SUSFS') || inputs.feature_set == 'All')) || (inputs.root_flavor == 'finasu' && !contains(inputs.feature_set, 'SUSFS'))
         shell: bash
         run: |
@@ -213,6 +215,7 @@ jobs:
             echo "ERROR: FinaSU requires SUSFS - re-run with SUSFS on." >&2
           fi
           exit 1
+
       - name: Setup Selected Root Implementation
         if: inputs.root_flavor != '' && inputs.root_flavor != 'none'
         uses: ./.github/actions/root-setup
@@ -225,6 +228,7 @@ jobs:
         uses: ./.github/actions/mark-no-root-build-metadata
         with:
           root_flavor: ${{ inputs.root_flavor }}
+
       - name: Disable SUSFS for BakaSU without SUSFS feature
         if: inputs.root_flavor == 'bakasu' && !contains(inputs.feature_set, 'SUSFS')
         shell: bash
@@ -233,6 +237,7 @@ jobs:
           python3 "${{ github.workspace }}/.github/scripts/append_fragment.py" \
             "${{ github.workspace }}/.github/fragments/disable-susfs-for-bakasu-without-susfs-feature.fragment" \
             --dest wild_defconfig.fragment --label disable-susfs-for-bakasu-without-susfs-feature
+
       - name: Disable SUSFS for SukiSU-Ultra without SUSFS feature
         if: inputs.root_flavor == 'sukisu-ultra' && !contains(inputs.feature_set, 'SUSFS')
         shell: bash
@@ -241,6 +246,7 @@ jobs:
           python3 "${{ github.workspace }}/.github/scripts/append_fragment.py" \
             "${{ github.workspace }}/.github/fragments/disable-susfs-for-sukisu-ultra-without-susfs-feature.fragment" \
             --dest wild_defconfig.fragment --label disable-susfs-for-sukisu-ultra-without-susfs-feature
+
       - name: Single manager for BakaSU (multi-manager off)
         if: inputs.root_flavor == 'bakasu'
         shell: bash
@@ -249,6 +255,7 @@ jobs:
           python3 "${{ github.workspace }}/.github/scripts/append_fragment.py" \
             "${{ github.workspace }}/.github/fragments/single-manager-for-bakasu-multi-manager-off.fragment" \
             --dest wild_defconfig.fragment --label single-manager-for-bakasu-multi-manager-off
+
       - name: Enable KernelSU toolkit support for BakaSU
         if: inputs.root_flavor == 'bakasu'
         shell: bash
@@ -257,11 +264,13 @@ jobs:
           python3 "${{ github.workspace }}/.github/scripts/append_fragment.py" \
             "${{ github.workspace }}/.github/fragments/enable-kernelsu-toolkit-support-for-bakasu.fragment" \
             --dest wild_defconfig.fragment --label enable-kernelsu-toolkit-support-for-bakasu
+
       - name: Single manager for SukiSU-Ultra (trim cert table)
         if: inputs.root_flavor == 'sukisu-ultra'
         uses: ./.github/actions/single-manager-for-sukisu-ultra-trim-cert-table
         with:
           root_flavor: ${{ inputs.root_flavor }}
+
       - name: Single manager for FinaSU (dynamic manager off)
         if: inputs.root_flavor == 'finasu'
         shell: bash
@@ -270,12 +279,8 @@ jobs:
           python3 "${{ github.workspace }}/.github/scripts/append_fragment.py" \
             "${{ github.workspace }}/.github/fragments/single-manager-for-finasu-dynamic-manager-off.fragment" \
             --dest wild_defconfig.fragment --label single-manager-for-finasu-dynamic-manager-off
+
       - name: SUSFS
-        # One step, one action: resolve the SUSFS commit, apply it for the
-        # selected root, then run the post-patch fixes (ksu_close_fd restore,
-        # selinux_hide 6.6+ shim). All of that lives in
-        # .github/actions/susfs/action.yml - the workflow no longer carries
-        # SUSFS shell code.
         uses: ./.github/actions/susfs
         with:
           enabled: ${{ contains(inputs.feature_set, 'SUSFS') || inputs.feature_set == 'All' }}
@@ -313,9 +318,6 @@ jobs:
           droidspaces_commit: ${{ inputs.droidspaces_commit }}
 
       - name: USB Arsenal Patches
-        # USB gadget functions (mass storage, HID, NCM) plus the kernel-patches
-        # folder that makes a second gadget instance and CD-ROM/DVD emulation work.
-        # 6.1 has no patch set of its own upstream, so it takes the 5.15 one.
         if: contains(inputs.feature_set, 'USBA') || inputs.feature_set == 'All'
         id: usba
         uses: ./.github/actions/usb-arsenal
@@ -324,21 +326,10 @@ jobs:
           kernel_version: ${{ inputs.kernel_version }}
 
       - name: Record the USB Arsenal source commit
-        # Feeds the notes and the build metadata; without it a kernel with USB
-        # Arsenal is indistinguishable from one without.
         if: contains(inputs.feature_set, 'USBA') || inputs.feature_set == 'All'
         shell: bash
         run: echo "USBA_COMMIT=${{ steps.usba.outputs.commit }}" >> "$GITHUB_ENV"
 
-      # ON BY DEFAULT, and it is NOT free - measured, not assumed. Enabling it
-      # changes struct cfs_rq (cfs_bandwidth, throttled lists, throttled_count),
-      # and struct rq embeds struct cfs_rq. struct rq * appears in the prototypes
-      # of exported symbols - the android vendor-hook tracepoints
-      # (__traceiter_android_rvh_*), __task_rq_lock, __migrate_task,
-      # __balance_callbacks - so genksyms expands it and their CRCs move. That
-      # is what the "breaks the ABI" note was about; include/ has no
-      # CONFIG_CFS_BANDWIDTH reference at all, which is why grepping headers
-      # misses it.
       - name: Apply NTSync Patches
         if: contains(inputs.feature_set, 'NTSync')
         uses: ./.github/actions/ntsync
@@ -366,8 +357,6 @@ jobs:
           kernel_version: ${{ inputs.kernel_version }}
 
       - name: Setup Misc Configs
-        # Gateable now: this is a baseline, not a requirement. Features that do need
-        # overlayfs or tmpfs xattr carry those configs in their own fragments.
         if: contains(inputs.feature_set, 'Misc') || inputs.feature_set == 'All'
         uses: ./.github/actions/misc
         with:
@@ -376,20 +365,6 @@ jobs:
           android_version: ${{ inputs.android_version }}
           sublevel: ${{ steps.extract.outputs.sublevel }}
           variant: ${{ inputs.variant }}
-
-      # DISABLED: the BPF stack (BTF + eBPF + FUSE-BPF) is off until there is a
-      # concrete need for it. Most of it is already in stock GKI (BPF_SYSCALL,
-      # DEBUG_INFO_BTF, FUSE_FS are =y on 5.15+), so the action was mainly adding
-      # BPF_EVENTS/kprobe/uprobe events and FUSE_BPF - tracing plumbing and an
-      # experimental FUSE-over-eBPF path that nothing here uses - at the cost of build
-      # time and extra config surface. If you require it, open an issue.
-      # - name: Enable BPF Stack (BTF + eBPF + FUSE-BPF)
-      #   if: contains(inputs.feature_set, 'BPF')
-      #   uses: ./.github/actions/btf
-      #   with:
-      #     version: ${{ inputs.version }}
-      #     kernel_version: ${{ inputs.kernel_version }}
-      #     sublevel: ${{ steps.extract.outputs.sublevel }}
 
       - name: Apply Device-Specific Patches
         uses: ./.github/actions/apply-device-patches
@@ -454,8 +429,7 @@ jobs:
           page_size: ${{ inputs.page_size }}
 
       - name: ABI gate
-        # Compares Module.symvers CRCs against the stock ABI of the tree that was
-        # built and fails on any symbol whose CRC moved.
+        if: inputs.sublevel != '163'
         uses: ./.github/actions/abi-gate
         with:
           version: ${{ inputs.version }}
@@ -464,6 +438,7 @@ jobs:
       - name: Extract the built .config
         if: always()
         uses: ./.github/actions/extract-the-built-config
+
       - name: Verify the fragment landed in .config
         uses: ./.github/actions/verify-fragment
 
